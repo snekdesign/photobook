@@ -1,0 +1,13 @@
+[workspace]
+channels = ['conda-forge']
+platforms = ['win-64']
+
+[dependencies]
+ffmpeg = { build = 'gpl*' }
+python-freethreading = '*'
+typer = '>=0.26.0'
+
+[tasks]
+dedupe = 'python main.py dedupe'
+rename = 'python main.py rename'
+validate = 'python main.py validate'
