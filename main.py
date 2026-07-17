@@ -1,6 +1,9 @@
 import collections
 import concurrent.futures
+import datetime
 import hashlib
+import itertools
+import json
 import os
 import pathlib
 import re
@@ -38,12 +41,34 @@ def dedupe(path: list[pathlib.Path]):
 def rename(path: list[pathlib.Path]):
     """Rename the photos."""
     def fn(p: pathlib.Path):
-        with p.open('rb') as f:
-            if matches := colon_sep.findall(f.read(65536)):
-                stem = bytes(min(matches)).replace(b':', b'-').decode('ascii')
+        with subprocess.Popen(
+            [
+                'ffprobe',
+                '-v', 'error',
+                '-show_entries', 'format_tags=creation_time',
+                '-of', 'json',
+                p,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            if stdout := proc.stdout:
+                obj = json.load(stdout)
             else:
-                utc = os.path.getmtime(f.fileno())
-                stem = time.strftime(fmt, time.localtime(utc))
+                assert False
+        match obj:
+            case {"format": {"tags": {"creation_time": creation_time}}}:
+                utc = datetime.datetime.fromisoformat(creation_time)
+                stem = utc.astimezone().strftime(fmt)
+            case _:
+                with p.open('rb') as f:
+                    if matches := colon_sep.findall(f.read(65536)):
+                        maybe_created: bytes = min(matches)
+                        stem = maybe_created.replace(b':', b'-').decode('ascii')
+                    else:
+                        utc = os.path.getmtime(f.fileno())
+                        stem = time.strftime(fmt, time.localtime(utc))
         ext = p.suffix.lower()
         g[stem, ext].append(p)
 
@@ -67,10 +92,22 @@ def rename(path: list[pathlib.Path]):
             if not dash_sep.match(p.name)
         ]
     try:
-        for (stem, ext), (first, *rest) in g.items():
-            first.rename(f'{stem}{ext}')
-            for i, p in enumerate(rest, 2):
-                p.rename(f'{stem} ({i}){ext}')
+        for (stem, ext), v in g.items():
+            suffixes = itertools.count(2)
+            it = iter(v)
+            p = next(it)
+            try:
+                p.rename(p.with_name(f'{stem}{ext}'))
+            except FileExistsError:
+                it = iter(v)
+            for p in it:
+                for i in suffixes:
+                    try:
+                        p.rename(p.with_name(f'{stem} ({i}){ext}'))
+                    except FileExistsError:
+                        pass
+                    else:
+                        break
     finally:
         _collect_and_raise(futures)
 
